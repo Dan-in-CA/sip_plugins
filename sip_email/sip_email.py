@@ -76,14 +76,22 @@ SIGNAL_TIMEOUT = 2
 # Helper functions:                                                            #
 ################################################################################
 
+
 class SignalBarrier:
-    def __init__(self, gate_name:str, process_name:str, window:float, callback, on_timeout=None) -> None:
+    def __init__(
+        self,
+        gate_name: str,
+        process_name: str,
+        window: float,
+        callback,
+        on_timeout=None,
+    ) -> None:
         self.gate_sig = signal(gate_name)
         self.process_sig = signal(process_name)
         self.window = window
         self.callback = callback
         self.on_timeout = on_timeout
-        
+
         self.gate_data = None
         self.gate_timestamp = None
         self.pending_processes = deque()  # Stores (timestamp, sender, kwargs)
@@ -94,7 +102,10 @@ class SignalBarrier:
     def _prune_pending(self, now):
         """Remove buffered process_sig events older than the window."""
         expired = []
-        while self.pending_processes and (now - self.pending_processes[0][0]) > self.window:
+        while (
+            self.pending_processes
+            and (now - self.pending_processes[0][0]) > self.window
+        ):
             _, sender, kwargs = self.pending_processes.popleft()
             expired.append((sender, kwargs))
         if expired and self.on_timeout:
@@ -111,20 +122,27 @@ class SignalBarrier:
         # Immediately process all valid process_sig events that arrived just before gate_sig
         while self.pending_processes:
             _, proc_sender, proc_kwargs = self.pending_processes.popleft()
-            self.callback({
-                self.gate_sig: self.gate_data,
-                self.process_sig: (proc_sender, proc_kwargs),
-            })
+            self.callback(
+                {
+                    self.gate_sig: self.gate_data,
+                    self.process_sig: (proc_sender, proc_kwargs),
+                }
+            )
 
     def _on_process(self, sender, **kwargs):
         now = time.monotonic()
 
         # Gate is already open and within window -> process immediately
-        if self.gate_timestamp is not None and (now - self.gate_timestamp) <= self.window:
-            self.callback({
-                self.gate_sig: self.gate_data,
-                self.process_sig: (sender, kwargs),
-            })
+        if (
+            self.gate_timestamp is not None
+            and (now - self.gate_timestamp) <= self.window
+        ):
+            self.callback(
+                {
+                    self.gate_sig: self.gate_data,
+                    self.process_sig: (sender, kwargs),
+                }
+            )
         # Gate is closed or expired -> clear stale gate and buffer this event
         else:
             if self.gate_timestamp is not None:
@@ -157,39 +175,46 @@ def get_email_options():
         with open("./data/sip_email.json", "w") as f:
             json.dump(email_dat, f, indent=4, sort_keys=True)
     email_dat["status"] = ""
+    email_dat["appPwd"] = "".join(email_dat["appPwd"].split()) # Remove whitespaces
     send_lst = email_dat["sendList"]
     return email_dat
 
 
-def email(subject, msg):  #  Send an email message
+def email(subject: str, message_str: str):  #  Send an email message
     """Send email"""
     email_dat = get_email_options()
     # fmt: off
-    if (email_dat["emlSender"]
+    if not (email_dat["emlSender"]
         and email_dat["appPwd"] 
         and email_dat["sendTo"] 
         ):
-        mail_from = email_dat["emlSender"]  # Gmail address
-        app_pwd = email_dat["appPwd"]  # Gmail app password
-        mail_to = email_dat["sendTo"]  # Recipient address (can be same as mail_from)
-        smtp_server = email_dat["smtpServer"] # SMTP server
-        port = email_dat["smtpPort"] # SMTP port
     # fmt: on
-        message = EmailMessage()
-        message.set_content(msg)
-        message["Subject"] = subject
-        message["From"] = mail_from
-        message["To"] = mail_to      
-         
-        # Create a secure SSL context      
-        context = ssl.create_default_context()
+        raise ValueError("E-mail plug-in is not properly configured!")
+
+    mail_from = email_dat["emlSender"]  # Gmail address
+    app_pwd = email_dat["appPwd"]  # Gmail app password
+    mail_to = email_dat["sendTo"]  # Recipient address (can be same as mail_from)
+    smtp_server = email_dat["smtpServer"] # SMTP server
+    port = email_dat["smtpPort"] # SMTP port
+
+    msg = EmailMessage()
+    msg.set_content(message_str)
+    msg["Subject"] = subject
+    msg["From"] = mail_from
+    msg["To"] = mail_to      
+
+    app_pwd = "".join(app_pwd.split()) # Remove whitespaces
+    plugin_name = "SIP Email plugin"
+    try:
+        context = ssl.create_default_context() # Create a secure SSL context
         with smtplib.SMTP_SSL(smtp_server, port, context=context) as server:
             server.login(mail_from, app_pwd)
-            server.sendmail(
-                mail_from, mail_to, message.as_string()
-            )                    
-    else:
-        raise ValueError("E-mail plug-in is not properly configured!")
+   #         server.sendmail(mail_from, mail_to, message_str.as_string())
+            server.send_message(msg)
+    except smtplib.SMTPException as err:
+        print(f"{plugin_name}: SMTP error: {err}")
+    except OSError as err:
+        print(f"{plugin_name}: Network error: {err}")
 
 
 ################################################################################
@@ -230,7 +255,7 @@ def email_program_started(results):  # Notice 2
     pnum = proc_kwargs["pnum"]
 
     if not pnum:
-        return    
+        return
 
     # Use station schedules from now today and tomorrow
     event_s = gv.now
@@ -269,7 +294,7 @@ def email_program_started(results):  # Notice 2
 
             stop_s = stop[0] if stop is not None else float("inf")
 
-            p_schedule.append([start_s, stop_s, sid])            
+            p_schedule.append([start_s, stop_s, sid])
             previous_stop = stop_s
             p_cycle = max(cycle, p_cycle)
             if stop_s > end_of_day_s and stop is not None:  # Program runs overnight
@@ -337,11 +362,19 @@ def email_program_started(results):  # Notice 2
 
 
 def email_program_started_timeout(stale_data):
-    print("WARNING: SIP email plugin - Program started event timed out waiting for Schedule report update")
-                         
+    print(
+        "WARNING: SIP email plugin - Program started event timed out waiting for Schedule report update"
+    )
+
 
 # Combine signals for program started data processing - needs schedule reporter be ready for update
-_program_started_barrier = SignalBarrier("schedule_updated", "program_started", SIGNAL_TIMEOUT, email_program_started, email_program_started_timeout)
+_program_started_barrier = SignalBarrier(
+    "schedule_updated",
+    "program_started",
+    SIGNAL_TIMEOUT,
+    email_program_started,
+    email_program_started_timeout,
+)
 
 
 def email_program_completed(results):  # Notice 3
@@ -352,7 +385,7 @@ def email_program_completed(results):  # Notice 3
     pnum = proc_kwargs["pnum"]
 
     if not pnum:
-        return    
+        return
 
     event_s = gv.now
 
@@ -456,11 +489,19 @@ def email_program_completed(results):  # Notice 3
 
 
 def email_program_completed_timeout(stale_data):
-    print("WARNING: SIP email plugin - Program completed event timed out waiting for station Log update")
-                         
+    print(
+        "WARNING: SIP email plugin - Program completed event timed out waiting for station Log update"
+    )
+
 
 # Combine signals for program completed data processing - needs new station logs data be ready to read
-_program_completed_barrier = SignalBarrier("station_log_added", "program_completed", SIGNAL_TIMEOUT, email_program_completed, email_program_completed_timeout)
+_program_completed_barrier = SignalBarrier(
+    "station_log_added",
+    "program_completed",
+    SIGNAL_TIMEOUT,
+    email_program_completed,
+    email_program_completed_timeout,
+)
 
 
 def email_rain_delay_expired(name, **kw):  # Notice 4
@@ -542,6 +583,7 @@ class update(ProtectedPage):
         global status
         status = ""
         qdict = web.input()
+        qdict["appPwd"] = "".join(qdict["appPwd"].split()) # Remove whitespaces
         with open("./data/sip_email.json", "w") as f:  # write the settings to file
             json.dump(qdict, f, indent=4, sort_keys=True)
         raise web.seeother("/emls")
